@@ -33,7 +33,10 @@ Search live GPU offers, launch ComfyUI, Jupyter, Ollama or vLLM in one command, 
 # Linux / macOS
 curl -fsSL https://gpu.nz/install.sh | sh
 
-# Windows (PowerShell)
+# Windows (WinGet)
+winget install --id GpuNz.Gpunz -e
+
+# Windows (PowerShell installer)
 irm https://gpu.nz/install.ps1 | iex
 
 # Homebrew (macOS, Linux)
