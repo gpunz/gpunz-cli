@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"rsc.io/qr"
@@ -12,32 +13,52 @@ import (
 
 var topupAmountRe = regexp.MustCompile(`^\d{1,7}$`)
 
-// cmdTopup sends the user to the top-up page of the site: the payment itself (SBP, crypto) runs there, where it is
-// already checked. The link is printed, drawn as a QR code for a phone camera and opened in the browser.
+// cmdTopup prepares a link. The user chooses a method and confirms payment on the site.
 func cmdTopup(a *app, args []string) error {
 	fs := a.flagSet("topup")
+	var currencies multiFlag
+	fs.Var(&currencies, "currency", "currency of the requested amount (RUB or USD)")
 	noBrowser := fs.Bool("no-browser", false, "print the link and the QR code without opening a browser")
 	noQR := fs.Bool("no-qr", false, "do not draw the QR code")
 	rest, err := parseArgs(fs, args)
 	if err != nil {
 		return err
 	}
-	amount := ""
-	if len(rest) > 1 {
-		return usageErr("%s", a.tr("usage: gpunz topup [AMOUNT]", "использование: gpunz topup [СУММА]"))
+	if len(rest) > 1 || (len(currencies) != 0 && len(rest) != 1) {
+		return usageErr("%s", a.tr("usage: gpunz topup [AMOUNT --currency RUB|USD]", "использование: gpunz topup [СУММА --currency RUB|USD]"))
 	}
+	amount := 0
 	if len(rest) == 1 {
-		amount = strings.TrimSpace(rest[0])
-		if !topupAmountRe.MatchString(amount) || strings.TrimLeft(amount, "0") == "" {
-			return usageErr("%s", a.tr("AMOUNT is a whole number, e.g. 500", "СУММА — целое число, например 500"))
+		raw := strings.TrimSpace(rest[0])
+		amount, err = strconv.Atoi(raw)
+		if err != nil || amount <= 0 || !topupAmountRe.MatchString(raw) {
+			return usageErr("%s", a.tr("Use a positive whole amount, e.g. 500", "Укажите положительную целую сумму, например 500"))
 		}
 	}
-	link := topupURL(a.apiBase, a.ru, amount)
-
-	if amount != "" {
-		fmt.Fprintf(a.stdout, a.tr("Top-up amount: %s (in your balance currency)\n", "Сумма пополнения: %s (в валюте баланса)\n"), a.p.bold(amount))
+	currency := ""
+	if len(currencies) != 0 {
+		currency = strings.ToUpper(strings.TrimSpace(currencies[0]))
+		if len(currencies) != 1 || (currency != "RUB" && currency != "USD") {
+			return usageErr("%s", a.tr("Specify exactly one currency, RUB or USD", "Укажите одну валюту, RUB или USD"))
+		}
+		// Mirror the site's whole-unit limits so a small amount cannot silently increase.
+		minimum, maximum := 100, 500000
+		if currency == "USD" {
+			minimum, maximum = 2, 6000
+		}
+		if amount < minimum || amount > maximum {
+			return usageErr(a.tr("Enter an amount from %d to %d %s", "Укажите сумму от %d до %d %s"), minimum, maximum, currency)
+		}
 	}
-	fmt.Fprintln(a.stdout, a.tr("Pay on the site: SBP from any Russian bank or cryptocurrency.", "Оплата на сайте: СБП из любого российского банка или криптовалюта."))
+	link := topupURL(a.apiBase, a.ru, amount, currency)
+
+	if currency != "" {
+		fmt.Fprintf(a.stdout, a.tr("Requested amount: %s\n", "Сумма пополнения: %s\n"), a.p.bold(fmt.Sprintf("%d %s", amount, currency)))
+		fmt.Fprintln(a.stdout, a.tr("The site fills in this amount only if the displayed currency matches.", "Сайт подставит сумму, только если валюта в кабинете совпадает."))
+	} else if amount > 0 {
+		fmt.Fprintln(a.stdout, a.tr("Specify the currency with --currency RUB or --currency USD to prefill the amount. This link opens the balance page without an amount.", "Укажите валюту через --currency RUB или --currency USD для подстановки суммы. Эта ссылка откроет баланс без суммы."))
+	}
+	fmt.Fprintln(a.stdout, a.tr("Review the amount and confirm payment on the site.", "Проверьте сумму и подтвердите оплату на сайте."))
 	if !*noQR && !a.g.json {
 		fmt.Fprintln(a.stdout, a.tr("Scan with your phone camera:", "Отсканируйте камерой телефона:"))
 		if err := writeQR(a.stdout, link, a.p.on); err != nil {
@@ -54,9 +75,8 @@ func cmdTopup(a *app, args []string) error {
 	return nil
 }
 
-// topupURL is the console billing page of the site the API lives on, with the amount preselected (?topup=N). English
-// users get the /en pages; Russian is served without a prefix.
-func topupURL(apiBase string, ru bool, amount string) string {
+// A link or QR code may be opened in another account. Never derive currency from the locale.
+func topupURL(apiBase string, ru bool, amount int, currency string) string {
 	origin := "https://gpu.nz"
 	if u, err := url.Parse(apiBase); err == nil && u.Scheme != "" && u.Host != "" {
 		origin = u.Scheme + "://" + u.Host
@@ -65,8 +85,8 @@ func topupURL(apiBase string, ru bool, amount string) string {
 	if !ru {
 		path = "/en" + path
 	}
-	if amount != "" {
-		return origin + path + "?topup=" + amount
+	if amount > 0 && (currency == "RUB" || currency == "USD") {
+		return origin + path + "?topup=" + strconv.Itoa(amount) + "&currency=" + currency
 	}
 	return origin + path
 }

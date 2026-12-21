@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -33,6 +35,55 @@ func binaryName(goos, goarch string) string {
 	return name
 }
 
+// Release files contain a stable major.minor.patch with no tag prefix.
+func parseRelease(s string) ([3]uint64, bool) {
+	var numbers [3]uint64
+	parts := strings.Split(s, ".")
+	if len(parts) != len(numbers) {
+		return numbers, false
+	}
+	for i, part := range parts {
+		n, err := strconv.ParseUint(part, 10, 64)
+		if err != nil || (len(part) > 1 && part[0] == '0') {
+			return numbers, false
+		}
+		numbers[i] = n
+	}
+	return numbers, true
+}
+
+// go install at a release tag embeds the module version without setting -X main.version.
+func installedVersion(build, module string) string {
+	if tag, found := strings.CutPrefix(module, "v"); build == "dev" && found {
+		if _, ok := parseRelease(tag); ok {
+			return tag
+		}
+	}
+	return build
+}
+
+type releaseInfo struct {
+	version string
+	numbers [3]uint64
+	digest  [sha256.Size]byte
+}
+
+func fetchRelease(a *app) (releaseInfo, error) {
+	raw, err := fetchText(a.hc, a.updateBase+"VERSION", 64)
+	if err != nil {
+		return releaseInfo{}, err
+	}
+	digest := sha256.Sum256([]byte(raw))
+	if line, ok := strings.CutSuffix(raw, "\n"); ok {
+		raw = strings.TrimSuffix(line, "\r")
+	}
+	numbers, ok := parseRelease(raw)
+	if !ok {
+		return releaseInfo{}, fmt.Errorf("%s", a.tr("invalid release VERSION", "некорректный номер выпуска в VERSION"))
+	}
+	return releaseInfo{version: raw, numbers: numbers, digest: digest}, nil
+}
+
 func cmdUpdate(a *app, args []string) error {
 	fs := a.flagSet("update")
 	force := fs.Bool("force", false, "reinstall even when already up to date")
@@ -46,31 +97,49 @@ func cmdUpdate(a *app, args []string) error {
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
-	removeOldBinary(exe)
-
-	latest, err := fetchText(a.hc, a.updateBase+"VERSION")
+	release, err := fetchRelease(a)
 	if err != nil {
 		return err
 	}
-	latest = strings.TrimSpace(latest)
-	if latest == version && !*force {
-		fmt.Fprintf(a.stdout, a.tr("gpunz %s is already the latest version.\n", "gpunz %s уже последней версии.\n"), version)
-		return nil
+	latest := release.version
+	if version != "dev" {
+		current, ok := parseRelease(strings.TrimPrefix(version, "v"))
+		if !ok {
+			return fmt.Errorf("%s", a.tr("cannot determine the installed release", "не удалось определить установленную версию"))
+		}
+		switch slices.Compare(release.numbers[:], current[:]) {
+		case -1:
+			return fmt.Errorf(a.tr("refusing to downgrade gpunz from %s to %s", "отменено понижение версии gpunz с %s до %s"), version, latest)
+		case 0:
+			if !*force {
+				removeOldBinary(exe)
+				fmt.Fprintf(a.stdout, a.tr("gpunz %s is already the latest version.\n", "gpunz %s уже последней версии.\n"), version)
+				return nil
+			}
+		}
 	}
 	fmt.Fprintf(a.stdout, a.tr("Downloading gpunz %s...\n", "Загружаем gpunz %s...\n"), latest)
-	tmp, err := downloadVerified(a.hc, a.updateBase, runtime.GOOS, runtime.GOARCH, filepath.Dir(exe))
+	tmp, err := downloadVerified(a.hc, a.updateBase, runtime.GOOS, runtime.GOARCH, filepath.Dir(exe), release.digest)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp)
+	// The latest directory can switch to another release during the download.
+	confirmed, err := fetchRelease(a)
+	if err != nil {
+		return err
+	}
+	if confirmed != release {
+		return fmt.Errorf("%s", a.tr("release changed during download. Run gpunz update again.", "версия изменилась во время загрузки. Повторите gpunz update."))
+	}
 	if err := replaceExecutable(exe, tmp); err != nil {
-		os.Remove(tmp)
 		return fmt.Errorf("%s: %v", a.tr("cannot replace the binary; try again with administrator rights", "не удалось заменить файл; повторите с правами администратора"), err)
 	}
 	fmt.Fprintf(a.stdout, a.tr("Updated gpunz %s -> %s (%s)\n", "gpunz обновлён: %s -> %s (%s)\n"), version, latest, exe)
 	return nil
 }
 
-func fetchText(hc *http.Client, u string) (string, error) {
+func fetchText(hc *http.Client, u string, limit int64) (string, error) {
 	resp, err := hc.Get(u)
 	if err != nil {
 		return "", fmt.Errorf("cannot download %s: %v", u, unwrapURLErr(err))
@@ -79,33 +148,53 @@ func fetchText(hc *http.Client, u string) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(b)) > limit {
+		return "", fmt.Errorf("release metadata exceeds %d bytes", limit)
+	}
 	return string(b), err
 }
 
 // expectedSum finds the SHA-256 for name in a sha256sum-style listing.
 func expectedSum(sums, name string) (string, bool) {
 	sc := bufio.NewScanner(strings.NewReader(sums))
+	var sum string
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
-		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name {
-			return strings.ToLower(f[0]), true
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 2 || len(f[0]) != sha256.Size*2 {
+			return "", false
+		}
+		if _, err := hex.DecodeString(f[0]); err != nil {
+			return "", false
+		}
+		if strings.TrimPrefix(f[1], "*") == name {
+			if sum != "" {
+				return "", false
+			}
+			sum = strings.ToLower(f[0])
 		}
 	}
-	return "", false
+	return sum, sum != "" && sc.Err() == nil
 }
 
 // downloadVerified fetches the binary for goos/goarch into dir and checks its SHA-256
 // against SHA256SUMS. It returns the temp file path; the file is never installed unverified.
-func downloadVerified(hc *http.Client, base, goos, goarch, dir string) (string, error) {
+func downloadVerified(hc *http.Client, base, goos, goarch, dir string, versionDigest [sha256.Size]byte) (string, error) {
 	name := binaryName(goos, goarch)
-	sums, err := fetchText(hc, base+"SHA256SUMS")
+	sums, err := fetchText(hc, base+"SHA256SUMS", 1<<20)
 	if err != nil {
 		return "", err
 	}
+	// A stale checksum list and its old binary can agree with each other even when VERSION is new.
+	if sum, ok := expectedSum(sums, "VERSION"); !ok || sum != hex.EncodeToString(versionDigest[:]) {
+		return "", fmt.Errorf("SHA256SUMS does not match VERSION")
+	}
 	want, ok := expectedSum(sums, name)
 	if !ok {
-		return "", fmt.Errorf("SHA256SUMS has no entry for %s", name)
+		return "", fmt.Errorf("missing, invalid or duplicate SHA256SUMS entry for %s", name)
 	}
 	resp, err := hc.Get(base + name)
 	if err != nil {
@@ -120,10 +209,13 @@ func downloadVerified(hc *http.Client, base, goos, goarch, dir string) (string, 
 		return "", err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(tmp, h), resp.Body)
+	n, err := io.Copy(io.MultiWriter(tmp, h), resp.Body)
 	closeErr := tmp.Close()
 	if err == nil {
 		err = closeErr
+	}
+	if err == nil && n == 0 {
+		err = fmt.Errorf("empty download for %s", name)
 	}
 	if err != nil {
 		os.Remove(tmp.Name())
@@ -174,7 +266,7 @@ var completionCommands = []string{"login", "logout", "whoami", "balance", "topup
 
 var completionFlags = map[string][]string{
 	"login":     {"--key", "--no-browser"},
-	"topup":     {"--no-browser", "--no-qr"},
+	"topup":     {"--currency", "--no-browser", "--no-qr"},
 	"search":    {"--gpu", "--num-gpus", "--type", "--max-price", "--country", "--min-reliability", "--verified", "--min-vram", "--min-cuda", "--min-disk", "--min-down", "--order", "--limit"},
 	"create":    {"--template", "--disk", "--name", "--type", "--ssh-key", "--env", "--onstart"},
 	"instances": {"--all"},

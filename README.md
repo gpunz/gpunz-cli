@@ -24,7 +24,7 @@ Search live GPU offers, launch ComfyUI, Jupyter, Ollama or vLLM in one command, 
 - **Any GPU.** From RTX 3060 to RTX 4090/5090, A100, H100, H200 and B200, on demand or interruptible (cheaper).
 - **One-command environments.** Templates for ComfyUI, Stable Diffusion Forge, JupyterLab, Ollama + Open WebUI, vLLM (OpenAI-compatible API), PyTorch, or your own Docker image.
 - **Scriptable.** Every command has `--json`, so it fits shell scripts, CI and agents.
-- **Top up from the terminal.** `gpunz topup 500` draws a QR code you scan with your phone to pay by SBP.
+- **Top up from the terminal.** `gpunz topup` opens the balance page and displays a QR code for the same link.
 - **Single static binary.** Linux, macOS and Windows, amd64 and arm64. No runtime to install.
 
 ## Install
@@ -56,7 +56,7 @@ The installers verify the binary against `SHA256SUMS` before installing; Homebre
 
 ```sh
 gpunz login                                   # opens the browser to approve this device
-gpunz topup 500                               # pay by SBP: scan the QR code in the terminal with your phone
+gpunz topup                                   # choose an amount and confirm on the site
 gpunz gpus                                    # GPU models, VRAM, free units and the lowest price
 gpunz search --gpu rtx-4090-24gb --limit 5    # live offers, cheapest first
 gpunz templates                               # ComfyUI, Jupyter, Ollama, vLLM, ...
@@ -66,6 +66,12 @@ gpunz ssh INSTANCE_ID                         # SSH straight into the server
 gpunz stop INSTANCE_ID                        # stop paying for the GPU, keep the disk
 gpunz destroy INSTANCE_ID                     # delete the server and its disk
 ```
+
+Version 0.3.1+ supports `gpunz topup 500 --currency RUB` and `gpunz topup 10 --currency USD`. The site fills in a whole amount only if the specified currency matches the one displayed in your account. A link without a currency opens the balance page without a preset amount. The CLI does not create a payment. Check the total on the site before confirming.
+
+If `gpunz topup --help` does not list `--currency` in your installed version, use `gpunz topup` and enter the amount on the site.
+
+In 0.3.1+, `gpunz ls --all` and `gpunz show ID` display the replacement ID when a server has been replaced. Management commands still act on the ID you specify. `gpunz update` refuses older releases. Use `--force` to reinstall the current release.
 
 Example output:
 
@@ -86,7 +92,7 @@ Prices change with the market; the CLI always shows the live price.
 | `login [--key KEY] [--no-browser]` | Sign in with the browser device flow, or save an API key |
 | `logout` / `whoami` | Forget the saved key / show the signed-in account |
 | `balance` | Balance and how long it lasts at the current spend |
-| `topup [AMOUNT]` | Top up: opens the payment page (SBP or crypto) and draws its link as a QR code for your phone camera |
+| `topup [AMOUNT --currency RUB\|USD]` | Open the balance page. Use `--no-browser` to print the link without opening it and `--no-qr` to skip the QR code. |
 | `gpus` | GPU models with VRAM, availability and the lowest price |
 | `search [filters]` | Rentable offers: `--gpu`, `--num-gpus`, `--type on_demand\|interruptible`, `--max-price`, `--country`, `--min-vram`, `--min-cuda`, `--min-disk`, `--min-down`, `--verified`, `--order`, `--limit` |
 | `templates` | Launch templates (ComfyUI, Forge, Jupyter, Ollama, vLLM, PyTorch, ...) |
@@ -142,12 +148,18 @@ curl -fsSL https://gpu.nz/install.sh | sh     # Linux / macOS
 irm https://gpu.nz/install.ps1 | iex          # Windows
 
 gpunz login
-gpunz topup 500                               # QR-код для оплаты по СБП с телефона
+gpunz topup                                   # открыть баланс и показать QR-код для телефона
 gpunz search --gpu rtx-4090-24gb --limit 5
 gpunz create OFFER_ID --template comfyui
 gpunz ssh INSTANCE_ID
 gpunz stop INSTANCE_ID
 ```
+
+В версии 0.3.1+ можно указать сумму и валюту, например `gpunz topup 500 --currency RUB` или `gpunz topup 10 --currency USD`. Сайт подставит целую сумму, только если валюта совпадает с выбранной в кабинете. Без валюты откроется страница баланса без суммы. Команда не создаёт платёж. Проверьте итоговую сумму на сайте перед подтверждением.
+
+Если в установленной версии `gpunz topup --help` не показывает `--currency`, выполните `gpunz topup` и укажите сумму на сайте.
+
+В версии 0.3.1+ команды `gpunz ls --all` и `gpunz show ID` показывают ID замены, если сервер заменён. Команды управления по-прежнему действуют на указанный ID. `gpunz update` отклоняет более старые версии, а `--force` позволяет переустановить текущую.
 
 Документация: [gpu.nz/docs/cli](https://gpu.nz/docs/cli) · Цены: [gpu.nz/pricing](https://gpu.nz/pricing) · Примеры: [gpunz/examples](https://github.com/gpunz/examples)
 

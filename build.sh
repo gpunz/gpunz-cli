@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
-# Cross-compiles gpunz for every supported platform into dist/ with SHA256SUMS.
+# Cross-compiles gpunz for every supported platform into dist/ with SHA256SUMS and VERSION.
 # Usage: ./build.sh                 (version from VERSION)
-#        GPUNZ_VERSION=0.3.0 ./build.sh
+#        GPUNZ_VERSION=0.3.1 ./build.sh
 set -eu
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
@@ -24,5 +24,10 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 wi
 done
 
 cd "$OUT"
-if command -v sha256sum >/dev/null 2>&1; then sha256sum gpunz-* > SHA256SUMS; else shasum -a 256 gpunz-* > SHA256SUMS; fi
+printf '%s\n' "$VERSION" > VERSION
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum gpunz-* VERSION > SHA256SUMS
+else
+  shasum -a 256 gpunz-* VERSION > SHA256SUMS
+fi
 ls -l "$OUT"

@@ -138,7 +138,21 @@ func cmdInstances(a *app, args []string) error {
 			typeLabel(a, in.Type), in.Template.Slug, a.rate(in.Price.RunningKopH, in.Currency), a.money(in.CostSoFarKop, in.Currency), timeLocal(in.CreatedAt))
 	}
 	t.render(a.stdout, a.p)
+	for _, in := range items {
+		printReplacement(a, in)
+	}
 	return nil
+}
+
+// printReplacement only reports IDs; it never fetches or redirects to another instance.
+func printReplacement(a *app, in Instance) {
+	if in.ReplacedByFinal != nil && *in.ReplacedByFinal != "" {
+		fmt.Fprintf(a.stdout, a.tr("Replaced %s. Current ID: %s. Details: gpunz show %s\n",
+			"Заменён %s. Актуальный ID: %s. Подробнее: gpunz show %s\n"), in.ID, *in.ReplacedByFinal, *in.ReplacedByFinal)
+	} else if in.ReplacedBy != nil && *in.ReplacedBy != "" {
+		fmt.Fprintf(a.stdout, a.tr("Replaced %s. Next ID: %s; final ID unknown. Check: gpunz show %s\n",
+			"Заменён %s. Следующий ID: %s; конечный ID неизвестен. Проверить: gpunz show %s\n"), in.ID, *in.ReplacedBy, *in.ReplacedBy)
+	}
 }
 
 func typeLabel(a *app, typ string) string {
@@ -173,6 +187,7 @@ func cmdShow(a *app, args []string) error {
 	if a.g.json {
 		return a.writeRaw(raw)
 	}
+	printReplacement(a, in)
 	pairs := [][2]string{
 		{"ID", in.ID},
 		{a.tr("Name", "Название"), strOr(in.Name, "—")},

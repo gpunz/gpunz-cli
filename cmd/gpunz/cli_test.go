@@ -738,7 +738,7 @@ func serveRelease(t *testing.T, binary []byte, sumOverride string) *httptest.Ser
 	mux := http.NewServeMux()
 	mux.HandleFunc("/VERSION", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "9.9.9\n") })
 	mux.HandleFunc("/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "%s  gpunz-other\n%s  %s\n", strings.Repeat("0", 64), hexSum, name)
+		fmt.Fprintf(w, "%s  gpunz-other\n%s  %s\n%x  VERSION\n", strings.Repeat("0", 64), hexSum, name, sha256.Sum256([]byte("9.9.9\n")))
 	})
 	mux.HandleFunc("/"+name, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(binary) })
 	srv := httptest.NewServer(mux)
@@ -1088,19 +1088,23 @@ func TestJSONOutputReadsNoBalance(t *testing.T) {
 
 func TestTopupURL(t *testing.T) {
 	cases := []struct {
-		base   string
-		ru     bool
-		amount string
-		want   string
+		base     string
+		ru       bool
+		amount   int
+		currency string
+		want     string
 	}{
-		{"https://gpu.nz/api/v1", true, "500", "https://gpu.nz/console/billing?topup=500"},
-		{"https://gpu.nz/api/v1", false, "", "https://gpu.nz/en/console/billing"},
-		{"http://localhost:3000/api/v1", true, "", "http://localhost:3000/console/billing"},
-		{"::bad", true, "100", "https://gpu.nz/console/billing?topup=100"},
+		{"https://gpu.nz/api/v1", true, 500, "RUB", "https://gpu.nz/console/billing?topup=500&currency=RUB"},
+		{"https://gpu.nz/api/v1", false, 10, "USD", "https://gpu.nz/en/console/billing?topup=10&currency=USD"},
+		{"https://gpu.nz/api/v1", false, 500, "", "https://gpu.nz/en/console/billing"},
+		{"https://gpu.nz/api/v1", true, 0, "USD", "https://gpu.nz/console/billing"},
+		{"http://localhost:3000/api/v1", true, 0, "", "http://localhost:3000/console/billing"},
+		{"::bad", true, 100, "RUB", "https://gpu.nz/console/billing?topup=100&currency=RUB"},
+		{"https://gpu.nz/api/v1", true, 100, "EUR", "https://gpu.nz/console/billing"},
 	}
 	for _, c := range cases {
-		if got := topupURL(c.base, c.ru, c.amount); got != c.want {
-			t.Fatalf("topupURL(%q, %v, %q) = %q, want %q", c.base, c.ru, c.amount, got, c.want)
+		if got := topupURL(c.base, c.ru, c.amount, c.currency); got != c.want {
+			t.Fatalf("topupURL(%q, %v, %d, %q) = %q, want %q", c.base, c.ru, c.amount, c.currency, got, c.want)
 		}
 	}
 }
@@ -1109,17 +1113,76 @@ func TestTopupPrintsLinkAndQR(t *testing.T) {
 	h := newHarness(t, nil, "")
 	opened := ""
 	h.a.openURL = func(u string) error { opened = u; return nil }
-	if code := h.run("topup", "750"); code != 0 {
+	if code := h.run("topup", "750", "--currency", "rub"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.errb)
 	}
 	out := h.out.String()
-	if !strings.Contains(out, "/console/billing?topup=750") || !strings.Contains(out, "█") {
+	if !strings.Contains(out, "/en/console/billing?topup=750&currency=RUB") || !strings.Contains(out, "█") || !strings.Contains(out, "750 RUB") {
 		t.Fatalf("output has no link or QR: %q", out)
 	}
-	if !strings.HasSuffix(opened, "/console/billing?topup=750") {
+	if !strings.HasSuffix(opened, "/en/console/billing?topup=750&currency=RUB") {
 		t.Fatalf("opened %q", opened)
 	}
 	if code := h.run("topup", "12.5"); code == 0 {
 		t.Fatal("a fractional amount was accepted")
+	}
+}
+
+func TestTopupPlainLinkAndCurrencyHint(t *testing.T) {
+	for _, c := range []struct{ lang, path, hint string }{
+		{"ru_RU", "/console/billing", "Укажите валюту"},
+		{"en_US", "/en/console/billing", "Specify the currency"},
+	} {
+		h := newHarness(t, map[string]string{"LANG": c.lang}, "")
+		if code := h.run("topup", "500", "--no-qr"); code != exitOK {
+			t.Fatalf("legacy invocation failed: %s", h.errb)
+		}
+		if len(h.opened) != 1 || h.opened[0] != "https://gpu.nz"+c.path || strings.Contains(h.out.String(), "?topup") {
+			t.Fatalf("unexpected legacy prefill: %v %s", h.opened, h.out)
+		}
+		for _, want := range []string{c.hint, "--currency RUB", "--currency USD"} {
+			if !strings.Contains(h.out.String(), want) {
+				t.Fatalf("missing hint %q: %s", want, h.out)
+			}
+		}
+		if code := h.run("topup", "--no-qr"); code != exitOK || len(h.opened) != 2 || h.opened[1] != h.opened[0] {
+			t.Fatalf("empty topup: %v %s", h.opened, h.errb)
+		}
+	}
+}
+
+func TestTopupExplicitCurrencyIsLocal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("topup should only construct a URL")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	h := newHarness(t, map[string]string{"LANG": "ru", "GPUNZ_API_URL": srv.URL + "/api/v1"}, "")
+	for _, c := range []struct{ amount, currency, want string }{
+		{"002", "usd", "2&currency=USD"},
+		{"6000", "USD", "6000&currency=USD"},
+		{"100", "RUB", "100&currency=RUB"},
+		{"500000", "rub", "500000&currency=RUB"},
+	} {
+		if code := h.run("topup", "--currency="+c.currency, c.amount, "--no-browser", "--no-qr"); code != exitOK {
+			t.Fatalf("%s %s: %s", c.amount, c.currency, h.errb)
+		}
+		if out := h.out.String(); len(h.opened) != 0 || !strings.Contains(out, srv.URL+"/console/billing?topup="+c.want) || strings.Contains(out, "█") {
+			t.Fatalf("unexpected output: %s", h.out)
+		}
+	}
+}
+
+func TestTopupRejectsAmbiguousOrInvalidAmounts(t *testing.T) {
+	h := newHarness(t, nil, "")
+	for _, args := range [][]string{
+		{"500", "--currency", "RUB", "--currency", "USD"}, {"--currency", "RUB"},
+		{"500", "--currency="}, {"500", "--currency", "EUR"}, {"500", "--currency", "USD&currency=RUB"},
+		{"0"}, {"100", "200"}, {"500001", "--currency", "RUB"}, {"99", "--currency", "RUB"},
+		{"6001", "--currency", "USD"}, {"1", "--currency", "USD"}, {"1.5", "--currency", "USD"},
+	} {
+		if code := h.run(append([]string{"topup"}, args...)...); code != exitUsage || len(h.opened) != 0 || h.out.Len() != 0 {
+			t.Fatalf("accepted %v: exit %d, output %s", args, code, h.out)
+		}
 	}
 }

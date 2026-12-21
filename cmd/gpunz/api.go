@@ -235,13 +235,15 @@ type URLRef struct {
 }
 
 type Instance struct {
-	ID           string  `json:"id"`
-	Name         *string `json:"name"`
-	Status       string  `json:"status"`
-	DesiredState string  `json:"desired_state"`
-	Type         string  `json:"type"`
-	GPU          GPURef  `json:"gpu"`
-	Template     struct {
+	ReplacedBy      *string `json:"replaced_by"`
+	ReplacedByFinal *string `json:"replaced_by_final"`
+	ID              string  `json:"id"`
+	Name            *string `json:"name"`
+	Status          string  `json:"status"`
+	DesiredState    string  `json:"desired_state"`
+	Type            string  `json:"type"`
+	GPU             GPURef  `json:"gpu"`
+	Template        struct {
 		Slug string `json:"slug"`
 		Name string `json:"name"`
 	} `json:"template"`

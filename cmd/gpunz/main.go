@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 )
@@ -229,7 +230,7 @@ func (a *app) commands() []command {
 		{name: "logout", en: "Forget the saved API key", ru: "Удалить сохранённый ключ", usage: "logout", run: cmdLogout},
 		{name: "whoami", en: "Show the signed-in account", ru: "Показать аккаунт", usage: "whoami", needAuth: true, run: cmdWhoami},
 		{name: "balance", en: "Show balance and runway", ru: "Баланс и запас времени", usage: "balance", needAuth: true, run: cmdBalance},
-		{name: "topup", en: "Top up the balance (opens the payment page, shows a QR code)", ru: "Пополнить баланс (страница оплаты и QR-код)", usage: "topup [AMOUNT] [--no-browser] [--no-qr]", run: cmdTopup},
+		{name: "topup", en: "Open the balance page and show a QR code. Use --currency to prefill an amount.", ru: "Открыть баланс и показать QR-код. Для подстановки суммы укажите --currency.", usage: "topup [AMOUNT --currency RUB|USD] [--no-browser] [--no-qr]", run: cmdTopup},
 		{name: "gpus", en: "List GPU models", ru: "Список моделей GPU", usage: "gpus", run: cmdGpus},
 		{name: "search", en: "Search rentable offers", ru: "Поиск предложений", usage: "search [filters]", run: cmdSearch},
 		{name: "templates", en: "List launch templates", ru: "Шаблоны запуска", usage: "templates", run: cmdTemplates},
@@ -501,6 +502,9 @@ func (a *app) saveConfig(key string, explicitURL bool) error {
 }
 
 func main() {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		version = installedVersion(version, info.Main.Version)
+	}
 	a := newApp(os.Stdin, os.Stdout, os.Stderr, os.Getenv)
 	os.Exit(a.run(os.Args[1:]))
 }
